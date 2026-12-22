@@ -1,0 +1,75 @@
+name: Deploy to FLG site
+
+# Copies this repo to the web server whenever main changes.
+#
+# Settings > Secrets and variables > Actions:
+#   Secrets:  LIGHTSAIL_HOST, LIGHTSAIL_USER, LIGHTSAIL_SSH_KEY (same as trooper-tracker)
+#   Variable: DEPLOY_PATH, the full path of this site's folder on the server
+#
+# Until DEPLOY_PATH is set, the deploy job is skipped.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would change, without touching the server
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_PATH != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check PHP syntax
+        run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key)
+
+      # Nothing is ever deleted on the server, because the folder can hold things that are not
+      # in this repo. Files that get replaced are kept in ~/deploy-backups on the server.
+      - name: Copy files
+        env:
+          HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          REMOTE_USER: ${{ secrets.LIGHTSAIL_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          BACKUP: deploy-backups/${{ github.event.repository.name }}/${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          SSH="ssh -i $HOME/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+
+          # Stop on a mistyped path instead of creating a new folder there.
+          $SSH "$REMOTE_USER@$HOST" "test -d '$DEPLOY_PATH'" \
+            || { echo "::error::Could not connect, or DEPLOY_PATH is not a folder on the server."; exit 1; }
+          REMOTE_HOME="$($SSH "$REMOTE_USER@$HOST" 'echo "$HOME"')"
+
+          ARGS=(--recursive --links --checksum --itemize-changes
+            --backup --backup-dir="$REMOTE_HOME/$BACKUP"
+            --exclude=.git --exclude=.github --exclude=.gitignore --exclude=.gitattributes
+            --exclude=.DS_Store --exclude=/README.md --exclude=cred.php)
+          if [ "$DRY_RUN" = true ]; then
+            ARGS+=(--dry-run)
+            echo "Dry run: nothing will be changed."
+          fi
+
+          rsync "${ARGS[@]}" -e "$SSH" ./ "$REMOTE_USER@$HOST:${DEPLOY_PATH%/}/"
