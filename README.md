@@ -44,6 +44,13 @@ php -S localhost:8000
 
 Open <http://localhost:8000>.
 
+## How it looks
+
+The page loads its styles, logo and phone menu from the main site, `www.fl501st.com`, so it follows changes made in the [flg-website](https://github.com/obsidianslicers/flg-website) repo. Two things to know:
+
+- The menu links and footer text are copied into `index.php`. If they change on the main site, change them here too.
+- Styles for this page only, such as the transaction list, are in the `<style>` block in `index.php`.
+
 ## Known limits
 
 - **31 days at a time.** This is PayPal's limit.
